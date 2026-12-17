@@ -108,6 +108,8 @@ class ObdService {
   final _buf = StringBuffer();
   Completer<void>? _prompt;
   bool _calisiyor = false;
+  bool _duraklat = false;
+  bool _duraklatildi = false; // ana döngü gerçekten boşta mı
   String? _aktifEcu;
 
   bool get bagli => _calisiyor;
@@ -187,6 +189,12 @@ class ObdService {
     var tur = 0;
     double? km;
     while (_calisiyor) {
+      if (_duraklat) {
+        _duraklatildi = true;
+        await Future.delayed(const Duration(milliseconds: 150));
+        continue;
+      }
+      _duraklatildi = false;
       final d = <String, double>{};
       await _ecuSec("722", "72A");
       for (final it in kBmu) {
@@ -219,6 +227,47 @@ class ObdService {
         }
       }
       if (d.isNotEmpty) onVeri(d);
+    }
+  }
+
+  /// Bir ECU'nun DID aralığını tarar (sürüş sırasında da). Ana pil döngüsü
+  /// tarama boyunca duraklar; biten her olumlu DID onSatir ile bildirilir.
+  Future<void> ddTara({
+    required String tx,
+    required int bas,
+    required int son,
+    required void Function(String satir) onSatir,
+    required bool Function() iptal,
+  }) async {
+    if (!_calisiyor) {
+      onSatir("HATA: OBD bağlı değil");
+      return;
+    }
+    _duraklat = true;
+    // ana döngü gerçekten boşa geçene kadar bekle (komut çakışmasını önler)
+    for (var i = 0; i < 40 && !_duraklatildi; i++) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    try {
+      final rx = (int.parse(tx, radix: 16) + 8)
+          .toRadixString(16)
+          .toUpperCase()
+          .padLeft(3, '0');
+      await _cmd("ATSH${tx.toUpperCase()}");
+      await _cmd("ATCRA$rx");
+      for (var x = bas; x <= son; x++) {
+        if (iptal()) break;
+        final did = x.toRadixString(16).toUpperCase().padLeft(4, '0');
+        final data = await _did(did);
+        if (data != null) {
+          final hex =
+              data.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ');
+          onSatir("$did -> ${data.length}B: $hex");
+        }
+      }
+    } finally {
+      _aktifEcu = null;
+      _duraklat = false;
     }
   }
 

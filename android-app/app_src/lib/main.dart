@@ -4,8 +4,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'obd_service.dart';
 import 'mm_service.dart';
 import 'gpx_logger.dart';
+import 'tarayici.dart';
 
 void main() => runApp(const T03App());
+
+const _acik = Color(0xFF3DDC97); // vurgu (yeşil)
+const _mavi = Color(0xFF4D9DE0);
+const _kart = Color(0xFF1A1F27); // kart zemini
 
 class T03App extends StatelessWidget {
   const T03App({super.key});
@@ -13,40 +18,20 @@ class T03App extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Leapmotor T03 İzleme',
-      theme: ThemeData.dark(useMaterial3: true),
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: _acik,
+          brightness: Brightness.dark,
+        ),
+        scaffoldBackgroundColor: const Color(0xFF0E1116),
+      ),
       home: const AnaSayfa(),
     );
   }
 }
-
-/// (anahtar, etiket, birim, ondalık)
-const List<List<String>> kAlanlar = [
-  ["pil_v", "Pil voltajı", "V", "3"],
-  ["akim_a", "Akım (şarjda -)", "A", "3"],
-  ["guc_kw", "Pil gücü (şarjda -)", "kW", "3"],
-  ["soc_gosterge", "SOC (gösterge)", "%", "1"],
-  ["soc_01EF", "SOC 01EF", "%", "1"],
-  ["h_min_mv", "Hücre min", "mV", "0"],
-  ["h_max_mv", "Hücre max", "mV", "0"],
-  ["h_fark_mv", "Hücre farkı", "mV", "0"],
-  ["t_min", "Sıcaklık min", "°C", "0"],
-  ["t_max", "Sıcaklık max", "°C", "0"],
-  ["ac_v", "Şebeke V (şarj)", "V", "0"],
-  ["ac_kw", "Şebeke gücü", "kW", "3"],
-  ["km", "Kilometre", "km", "0"],
-  // menzil/tüketim
-  ["tuketim", "Tüketim", "kWh/100km", "1"],
-  ["menzil", "Tahmini menzil", "km", "0"],
-  ["trip_kwh", "Sürüş enerjisi", "kWh", "2"],
-  // multimedya
-  ["mm_hiz", "MM hız (ham)", "", "2"],
-  ["mm_hiz_gps", "GPS hızı", "km/h", "1"],
-  ["mm_mesafe", "GPS mesafe", "km", "3"],
-  ["mm_lat", "GPS enlem", "", "6"],
-  ["mm_lon", "GPS boylam", "", "6"],
-  ["mm_yon", "GPS yön", "°", "1"],
-  ["mm_enerji", "MM kalan enerji", "kWh", "1"],
-];
 
 class AnaSayfa extends StatefulWidget {
   const AnaSayfa({super.key});
@@ -54,29 +39,36 @@ class AnaSayfa extends StatefulWidget {
   State<AnaSayfa> createState() => _AnaSayfaState();
 }
 
-class _AnaSayfaState extends State<AnaSayfa> {
+class _AnaSayfaState extends State<AnaSayfa> with SingleTickerProviderStateMixin {
   final _obd = ObdService();
   final _mm = MmService();
   final _gpx = GpxLogger();
   final Map<String, double> _deger = {};
+  late final TabController _tab;
 
   String _mac = "66:1E:11:0E:C0:85";
-  String _ip = "oto"; // "oto" ya da boş = hotspot/Wi-Fi ağını tarayıp bul
-  double _packKwh = 41.3; // batarya kapasitesi (trime göre: 31.9 / 41.3)
+  String _ip = "oto";
+  double _packKwh = 41.3;
 
   String _durum = "Hazır";
   bool _obdBagli = false;
   bool _mmBagli = false;
 
-  // tüketim/menzil için
   DateTime? _sonGucT;
   double _tripKwh = 0;
 
   @override
   void initState() {
     super.initState();
+    _tab = TabController(length: 4, vsync: this);
     _ayarYukle();
     _izinIste();
+  }
+
+  @override
+  void dispose() {
+    _tab.dispose();
+    super.dispose();
   }
 
   Future<void> _ayarYukle() async {
@@ -103,36 +95,35 @@ class _AnaSayfaState extends State<AnaSayfa> {
     ].request();
   }
 
-  void _obdVeri(Map<String, double> v) {
-    // sürüş enerjisi: deşarj gücünü (kW) zamana göre integre et
-    if (v.containsKey("guc_kw")) {
+  double? v(String k) => _deger[k];
+
+  void _obdVeri(Map<String, double> veri) {
+    if (veri.containsKey("guc_kw")) {
       final simdi = DateTime.now();
       if (_sonGucT != null) {
         final dtH = simdi.difference(_sonGucT!).inMilliseconds / 3600000.0;
-        final g = v["guc_kw"]!;
-        if (g > 0) _tripKwh += g * dtH; // sadece deşarj
+        final g = veri["guc_kw"]!;
+        if (g > 0) _tripKwh += g * dtH;
       }
       _sonGucT = simdi;
     }
-    _birlestirVeGoster(v);
+    _goster(veri);
   }
 
-  void _mmVeri(Map<String, double> v, GpsNokta? yeni) {
+  void _mmVeri(Map<String, double> veri, GpsNokta? yeni) {
     if (yeni != null) _gpx.ekle(yeni);
-    _birlestirVeGoster(v);
+    _goster(veri);
   }
 
-  void _birlestirVeGoster(Map<String, double> v) {
-    _deger.addAll(v);
-    // tüketim ve menzil hesabı
+  void _goster(Map<String, double> veri) {
+    _deger.addAll(veri);
     final dist = _deger["mm_mesafe"] ?? 0;
     if (dist > 0.1 && _tripKwh > 0.01) {
-      final tuketim = _tripKwh / dist * 100; // kWh/100km
+      final tuketim = _tripKwh / dist * 100;
       _deger["tuketim"] = tuketim;
-      final soc = _deger["soc_gosterge"] ?? _deger["soc_01EF"];
+      final soc = _deger["soc_01F0"] ?? _deger["soc_gosterge"];
       if (soc != null && tuketim > 0.1) {
-        final kalanKwh = soc / 100 * _packKwh;
-        _deger["menzil"] = kalanKwh / tuketim * 100;
+        _deger["menzil"] = (soc / 100 * _packKwh) / tuketim * 100;
       }
     }
     _deger["trip_kwh"] = _tripKwh;
@@ -140,7 +131,7 @@ class _AnaSayfaState extends State<AnaSayfa> {
   }
 
   void _durumGoster(String m, {bool hata = false}) {
-    if (mounted) setState(() => _durum = (hata ? "HATA: " : "") + m);
+    if (mounted) setState(() => _durum = (hata ? "⚠ " : "") + m);
   }
 
   Future<void> _obdTikla() async {
@@ -163,18 +154,15 @@ class _AnaSayfaState extends State<AnaSayfa> {
     await _ayarKaydet();
     var hedef = _ip.trim();
     if (hedef.isEmpty || hedef.toLowerCase() == "oto") {
-      setState(() => _durum = "Araç aranıyor (hotspot/Wi-Fi taranıyor)…");
-      final bulunan = await aracIpBul(
-          onIlerleme: (m) {
+      setState(() => _durum = "Araç aranıyor…");
+      final bulunan = await aracIpBul(onIlerleme: (m) {
         if (mounted) setState(() => _durum = m);
       });
       if (bulunan == null) {
-        setState(() => _durum =
-            "Araç bulunamadı. Araç ekranı hotspot'a bağlı mı? (Ayarlar'dan IP de girebilirsin)");
+        setState(() => _durum = "Araç bulunamadı (hotspot'a bağlı mı?)");
         return;
       }
       hedef = bulunan;
-      setState(() => _durum = "Araç bulundu: $hedef");
     }
     await _gpx.baslat();
     setState(() => _mmBagli = true);
@@ -183,73 +171,316 @@ class _AnaSayfaState extends State<AnaSayfa> {
 
   @override
   Widget build(BuildContext context) {
+    final sarjMi = (v("akim_a") ?? 0) < -0.3;
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Leapmotor T03 İzleme"),
+        title: const Text("Leapmotor T03"),
+        backgroundColor: const Color(0xFF0E1116),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.radar),
+            tooltip: "DID Tarayıcı",
+            onPressed: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => TarayiciPage(_obd))),
+          ),
           IconButton(icon: const Icon(Icons.settings), onPressed: _ayarDialog),
         ],
+        bottom: TabBar(
+          controller: _tab,
+          indicatorColor: _acik,
+          labelColor: _acik,
+          tabs: const [
+            Tab(text: "Özet", icon: Icon(Icons.speed, size: 20)),
+            Tab(text: "Pil", icon: Icon(Icons.battery_charging_full, size: 20)),
+            Tab(text: "Şarj", icon: Icon(Icons.ev_station, size: 20)),
+            Tab(text: "GPS", icon: Icon(Icons.map, size: 20)),
+          ],
+        ),
       ),
       body: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
+          _baglantiCubugu(sarjMi),
+          Expanded(
+            child: TabBarView(
+              controller: _tab,
               children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    icon: Icon(_obdBagli ? Icons.stop : Icons.bluetooth),
-                    label: Text(_obdBagli ? "OBD Durdur" : "OBD Bağlan"),
-                    onPressed: _obdTikla,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: FilledButton.icon(
-                    icon: Icon(_mmBagli ? Icons.stop : Icons.wifi),
-                    label: Text(_mmBagli ? "Wi-Fi Durdur" : "Wi-Fi Bağlan"),
-                    onPressed: _mmTikla,
-                  ),
-                ),
+                _ozetTab(sarjMi),
+                _pilTab(),
+                _sarjTab(sarjMi),
+                _gpsTab(),
               ],
             ),
           ),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            color: Colors.black26,
-            child: Text(_durum, style: const TextStyle(fontSize: 12)),
-          ),
-          Expanded(
-            child: ListView.separated(
-              itemCount: kAlanlar.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
-              itemBuilder: (_, i) {
-                final a = kAlanlar[i];
-                final v = _deger[a[0]];
-                final metin = v == null
-                    ? "–"
-                    : "${v.toStringAsFixed(int.parse(a[3]))} ${a[2]}";
-                return ListTile(
-                  dense: true,
-                  title: Text(a[1]),
-                  trailing: Text(metin,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.bold, fontSize: 16)),
-                );
-              },
-            ),
-          ),
-          if (_gpx.adet > 0)
-            Padding(
-              padding: const EdgeInsets.all(6),
-              child: Text("GPX nokta: ${_gpx.adet}",
-                  style: const TextStyle(fontSize: 11, color: Colors.grey)),
-            ),
         ],
       ),
     );
   }
+
+  Widget _baglantiCubugu(bool sarjMi) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _baglanButon(
+                  _obdBagli, "OBD", Icons.bluetooth, _obdTikla),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _baglanButon(
+                  _mmBagli, "Wi-Fi", Icons.wifi, _mmTikla),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              if (sarjMi)
+                Container(
+                  margin: const EdgeInsets.only(right: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                      color: _acik.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(8)),
+                  child: const Text("● ŞARJ",
+                      style: TextStyle(color: _acik, fontSize: 11, fontWeight: FontWeight.bold)),
+                ),
+              Expanded(
+                child: Text(_durum,
+                    style: const TextStyle(fontSize: 12, color: Colors.white54),
+                    overflow: TextOverflow.ellipsis),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _baglanButon(bool bagli, String ad, IconData ikon, VoidCallback tikla) {
+    return FilledButton.icon(
+      style: FilledButton.styleFrom(
+        backgroundColor: bagli ? _acik : const Color(0xFF2A303B),
+        foregroundColor: bagli ? Colors.black : Colors.white,
+        padding: const EdgeInsets.symmetric(vertical: 12),
+      ),
+      icon: Icon(bagli ? Icons.stop : ikon, size: 18),
+      label: Text(bagli ? "$ad Durdur" : "$ad Bağlan"),
+      onPressed: tikla,
+    );
+  }
+
+  // --- ÖZET ---
+  Widget _ozetTab(bool sarjMi) {
+    final soc = v("soc_01F0");
+    final menzil = v("menzil");
+    final guc = v("guc_kw");
+    final hiz = v("mm_hiz_gps");
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        _socKart(soc, sarjMi),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(child: _miniKart("Menzil", menzil, "km", "0", Icons.route)),
+            const SizedBox(width: 12),
+            Expanded(child: _miniKart("Güç", guc, "kW", "1", Icons.bolt)),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(child: _miniKart("Hız (GPS)", hiz, "km/h", "0", Icons.speed)),
+            const SizedBox(width: 12),
+            Expanded(child: _miniKart("Tüketim", v("tuketim"), "kWh/100", "1", Icons.eco)),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _miniKart("Kilometre", v("km"), "km", "0", Icons.straighten),
+      ],
+    );
+  }
+
+  Widget _socKart(double? soc, bool sarjMi) {
+    final oran = (soc ?? 0) / 100;
+    return Card(
+      color: _kart,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text("Batarya (SOC)",
+                    style: TextStyle(color: Colors.white60, fontSize: 14)),
+                Text(sarjMi ? "⚡ şarj oluyor" : "",
+                    style: const TextStyle(color: _acik, fontSize: 13)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(soc == null ? "—" : "${soc.toStringAsFixed(1)}%",
+                style: TextStyle(
+                    fontSize: 52,
+                    fontWeight: FontWeight.bold,
+                    color: sarjMi ? _acik : Colors.white)),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: LinearProgressIndicator(
+                value: oran.clamp(0, 1),
+                minHeight: 12,
+                backgroundColor: const Color(0xFF2A303B),
+                valueColor: AlwaysStoppedAnimation(sarjMi ? _acik : _mavi),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              "Ham BMS: ${_f(v('soc_01EF'), '1')}%   ·   SOH: ${_f(v('x_01F2'), '0')}%",
+              style: const TextStyle(color: Colors.white38, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _miniKart(String ad, double? deger, String birim, String ond, IconData ikon) {
+    return Card(
+      color: _kart,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Icon(ikon, size: 16, color: Colors.white38),
+              const SizedBox(width: 6),
+              Text(ad, style: const TextStyle(color: Colors.white54, fontSize: 12)),
+            ]),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(_f(deger, ond),
+                    style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+                const SizedBox(width: 4),
+                Text(birim, style: const TextStyle(color: Colors.white38, fontSize: 12)),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // --- PİL ---
+  Widget _pilTab() {
+    return _satirListe([
+      ["Pil voltajı", "pil_v", "V", "3"],
+      ["Akım (şarjda -)", "akim_a", "A", "3"],
+      ["Pil gücü", "guc_kw", "kW", "3"],
+      ["SOC (ekran)", "soc_01F0", "%", "1"],
+      ["Ham BMS SOC", "soc_01EF", "%", "1"],
+      ["Pil sağlığı (SOH)", "x_01F2", "%", "0"],
+      ["Hücre min", "h_min_mv", "mV", "0"],
+      ["Hücre max", "h_max_mv", "mV", "0"],
+      ["Hücre farkı", "h_fark_mv", "mV", "0"],
+      ["Sıcaklık min", "t_min", "°C", "0"],
+      ["Sıcaklık max", "t_max", "°C", "0"],
+      ["SOC 01F1", "soc_gosterge", "%", "1"],
+      ["SOC 01EE", "soc_01EE", "%", "1"],
+    ]);
+  }
+
+  // --- ŞARJ ---
+  Widget _sarjTab(bool sarjMi) {
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        Card(
+          color: _kart,
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(children: [
+              Text(sarjMi ? "⚡ Şarj oluyor" : "Şarj yok",
+                  style: TextStyle(
+                      fontSize: 18,
+                      color: sarjMi ? _acik : Colors.white54,
+                      fontWeight: FontWeight.bold)),
+              const SizedBox(height: 10),
+              Text("${_f(v('ac_kw'), '2')} kW",
+                  style: const TextStyle(fontSize: 40, fontWeight: FontWeight.bold)),
+              const Text("şebeke gücü", style: TextStyle(color: Colors.white38)),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 4),
+        _satirListe([
+          ["Şebeke voltajı", "ac_v", "V", "0"],
+          ["Şebeke akımı", "ac_a", "A", "1"],
+          ["Şebeke gücü", "ac_kw", "kW", "2"],
+          ["Pil gücü", "guc_kw", "kW", "2"],
+          ["Şarj kaybı", "kayip_kw", "kW", "2"],
+          ["SOC (ekran)", "soc_01F0", "%", "1"],
+        ]),
+      ],
+    );
+  }
+
+  // --- GPS ---
+  Widget _gpsTab() {
+    return Column(
+      children: [
+        Expanded(
+          child: _satirListe([
+            ["GPS hızı", "mm_hiz_gps", "km/h", "1"],
+            ["MM hız (ham)", "mm_hiz", "", "2"],
+            ["GPS mesafe", "mm_mesafe", "km", "3"],
+            ["Enlem", "mm_lat", "", "6"],
+            ["Boylam", "mm_lon", "", "6"],
+            ["Yön", "mm_yon", "°", "1"],
+            ["MM kalan enerji", "mm_enerji", "kWh", "1"],
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(10),
+          child: Text("GPX iz noktası: ${_gpx.adet}",
+              style: const TextStyle(color: Colors.white38, fontSize: 12)),
+        ),
+      ],
+    );
+  }
+
+  Widget _satirListe(List<List<String>> alanlar) {
+    return ListView.separated(
+      padding: const EdgeInsets.all(12),
+      itemCount: alanlar.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 6),
+      itemBuilder: (_, i) {
+        final a = alanlar[i];
+        return Card(
+          color: _kart,
+          child: ListTile(
+            dense: true,
+            title: Text(a[0], style: const TextStyle(fontSize: 14)),
+            trailing: Text(
+              "${_f(v(a[1]), a[3])} ${a[2]}",
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  String _f(double? x, String ond) =>
+      x == null ? "—" : x.toStringAsFixed(int.parse(ond));
 
   Future<void> _ayarDialog() async {
     final macC = TextEditingController(text: _mac);
@@ -259,28 +490,22 @@ class _AnaSayfaState extends State<AnaSayfa> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text("Ayarlar"),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-                controller: macC,
-                decoration: const InputDecoration(labelText: "OBD adaptör MAC")),
-            TextField(
-                controller: ipC,
-                decoration: const InputDecoration(
-                    labelText: "Multimedya IP ('oto' = otomatik bul)")),
-            TextField(
-                controller: packC,
-                keyboardType: TextInputType.number,
-                decoration:
-                    const InputDecoration(labelText: "Batarya kapasitesi (kWh)")),
-          ],
-        ),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(
+              controller: macC,
+              decoration: const InputDecoration(labelText: "OBD adaptör MAC")),
+          TextField(
+              controller: ipC,
+              decoration: const InputDecoration(
+                  labelText: "Multimedya IP ('oto' = otomatik bul)")),
+          TextField(
+              controller: packC,
+              keyboardType: TextInputType.number,
+              decoration:
+                  const InputDecoration(labelText: "Batarya kapasitesi (kWh)")),
+        ]),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("İptal"),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("İptal")),
           FilledButton(
             onPressed: () {
               setState(() {

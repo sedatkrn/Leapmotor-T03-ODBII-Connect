@@ -61,7 +61,7 @@ class _AnaSayfaState extends State<AnaSayfa> {
   final Map<String, double> _deger = {};
 
   String _mac = "66:1E:11:0E:C0:85";
-  String _ip = "192.168.2.15";
+  String _ip = "oto"; // "oto" ya da boş = hotspot/Wi-Fi ağını tarayıp bul
   double _packKwh = 41.3; // batarya kapasitesi (trime göre: 31.9 / 41.3)
 
   String _durum = "Hazır";
@@ -158,12 +158,27 @@ class _AnaSayfaState extends State<AnaSayfa> {
     if (_mmBagli) {
       await _mm.kapat();
       setState(() => _mmBagli = false);
-    } else {
-      await _ayarKaydet();
-      await _gpx.baslat();
-      setState(() => _mmBagli = true);
-      _mm.baglan(_ip, _mmVeri, _durumGoster);
+      return;
     }
+    await _ayarKaydet();
+    var hedef = _ip.trim();
+    if (hedef.isEmpty || hedef.toLowerCase() == "oto") {
+      setState(() => _durum = "Araç aranıyor (hotspot/Wi-Fi taranıyor)…");
+      final bulunan = await aracIpBul(
+          onIlerleme: (m) {
+        if (mounted) setState(() => _durum = m);
+      });
+      if (bulunan == null) {
+        setState(() => _durum =
+            "Araç bulunamadı. Araç ekranı hotspot'a bağlı mı? (Ayarlar'dan IP de girebilirsin)");
+        return;
+      }
+      hedef = bulunan;
+      setState(() => _durum = "Araç bulundu: $hedef");
+    }
+    await _gpx.baslat();
+    setState(() => _mmBagli = true);
+    _mm.baglan(hedef, _mmVeri, _durumGoster);
   }
 
   @override
@@ -252,7 +267,8 @@ class _AnaSayfaState extends State<AnaSayfa> {
                 decoration: const InputDecoration(labelText: "OBD adaptör MAC")),
             TextField(
                 controller: ipC,
-                decoration: const InputDecoration(labelText: "Multimedya IP")),
+                decoration: const InputDecoration(
+                    labelText: "Multimedya IP ('oto' = otomatik bul)")),
             TextField(
                 controller: packC,
                 keyboardType: TextInputType.number,

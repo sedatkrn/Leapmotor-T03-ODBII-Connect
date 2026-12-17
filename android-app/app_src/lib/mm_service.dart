@@ -3,11 +3,68 @@
 // GPS'ten mesafe (haversine) ve hız hesaplar, GPX noktalarını biriktirir.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 
 const int kMmPort = 22539;
+
+/// Hotspot/Wi-Fi ağını tarayıp 22539 portu açık aracı bulur.
+/// Dönüş: aracın IP'si ya da null. onIlerleme ilerleme metni verir.
+Future<String?> aracIpBul({
+  int port = kMmPort,
+  void Function(String)? onIlerleme,
+}) async {
+  // kendi yerel IPv4 adreslerimizden /24 alt ağları çıkar
+  final subnetler = <String>{};
+  final kendiAdresler = <String>{};
+  try {
+    for (final ni in await NetworkInterface.list(
+        type: InternetAddressType.IPv4, includeLoopback: false)) {
+      for (final a in ni.addresses) {
+        final ip = a.address;
+        if (ip.startsWith("192.168.") ||
+            ip.startsWith("10.") ||
+            ip.startsWith("172.")) {
+          final p = ip.split(".");
+          subnetler.add("${p[0]}.${p[1]}.${p[2]}");
+          kendiAdresler.add(ip);
+        }
+      }
+    }
+  } catch (_) {}
+  for (final sub in subnetler) {
+    onIlerleme?.call("Taranıyor: $sub.x");
+    final bulunan = await _taraSubnet(sub, port, kendiAdresler);
+    if (bulunan != null) return bulunan;
+  }
+  return null;
+}
+
+Future<String?> _taraSubnet(
+    String sub, int port, Set<String> haric) async {
+  final tamam = Completer<String?>();
+  var kalan = 254;
+  void bitir() {
+    kalan--;
+    if (kalan <= 0 && !tamam.isCompleted) tamam.complete(null);
+  }
+
+  for (var i = 1; i <= 254; i++) {
+    final ip = "$sub.$i";
+    if (haric.contains(ip)) {
+      bitir();
+      continue;
+    }
+    Socket.connect(ip, port, timeout: const Duration(milliseconds: 500))
+        .then((s) {
+      s.destroy();
+      if (!tamam.isCompleted) tamam.complete(ip);
+    }).catchError((_) {}).whenComplete(bitir);
+  }
+  return tamam.future;
+}
 
 double haversineM(double lat1, double lon1, double lat2, double lon2) {
   const r = 6371000.0;
